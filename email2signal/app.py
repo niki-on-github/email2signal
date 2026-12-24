@@ -254,7 +254,12 @@ class EmailHandler:
 
         subject = header_decode(mail.get('Subject') or "")
 
-        if part and is_html(part.get_content_type(), body):
+        if short := str(mail.get("X-Signal-Message") or "").strip():
+            # the sender provides its own (styled) text for Signal, the mail body has the details
+            plain = short
+            msg = short
+            payload["text_mode"] = "styled"
+        elif part and is_html(part.get_content_type(), body):
             styled, plain = SignalHTML2Text().convert(body)
             msg = escape_styled(subject) + "\r\n" + styled
             payload["text_mode"] = "styled"
