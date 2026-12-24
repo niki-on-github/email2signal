@@ -54,6 +54,129 @@ def header_decode(header):
         hdr += text
     return hdr
 
+class SignalHTML2Text(html2text.HTML2Text):
+    """Convert HTML to the text styles of signal-cli-rest-api (text_mode "styled").
+
+    Signal only knows bold, italic, strikethrough and monospace, so headings become bold and links
+    become "text (url)". The API's parser does not handle nested styles reliably (e.g. "**a *b***"),
+    therefore only the outermost style is applied.
+
+    While converting, literal special characters and style markers are kept as private use
+    characters, so that neither html2text nor the final escaping can mix them up.
+    """
+
+    STYLE_TAGS = {
+        **dict.fromkeys(("b", "strong", "h1", "h2", "h3", "h4", "h5", "h6"), "**"),
+        **dict.fromkeys(("i", "em"), "*"),
+        **dict.fromkeys(("s", "strike", "del"), "~"),
+        **dict.fromkeys(("code", "kbd", "tt"), "`"),
+    }
+    # html2text would escape some of these itself, but Signal shows such a backslash literally
+    LITERALS = "\\*~`|[]()+-._#!{}"
+    PROTECT = {ord(c): chr(0xE000 + i) for i, c in enumerate(LITERALS)}
+    UNPROTECT = {ord(v): chr(k) for k, v in PROTECT.items()}
+    OPEN = {"**": "\ue100", "*": "\ue101", "~": "\ue102", "`": "\ue103"}
+    CLOSE = {"**": "\ue110", "*": "\ue111", "~": "\ue112", "`": "\ue113"}
+
+    def __init__(self):
+        super().__init__(bodywidth=0)
+        self.unicode_snob = True
+        self.ignore_images = True
+        self.ignore_tables = True
+        self.ul_item_mark = "•"
+        self.tag_callback = self.handle_signal_tag
+        self.active_style = None
+        self.style_depth = 0
+        self.links = []
+
+    def handle_data(self, data, entity_char=False):
+        for link in self.links:
+            link["text"] += data
+        super().handle_data(data.translate(self.PROTECT), entity_char)
+
+    @staticmethod
+    def handle_signal_tag(self, tag, attrs, start):
+        """Return True if the tag is done, False to let html2text handle it."""
+        if tag == "a":
+            self.handle_link(attrs, start)
+            return True
+        if tag == "hr":
+            self.p()
+            self.o("———")
+            self.p()
+            return True
+        if tag in ("td", "th") and not start:
+            # keep the cells of a row apart
+            self.o(" ")
+            return False
+        if tag in self.STYLE_TAGS:
+            heading = tag[0] == "h"
+            if heading and start:
+                self.p()
+            if not self.pre:
+                self.handle_style(self.STYLE_TAGS[tag], start)
+            if heading and not start:
+                self.p()
+            return True
+        return False
+
+    def handle_style(self, style, start):
+        if start:
+            if self.active_style is None:
+                self.active_style = style
+                self.o(self.OPEN[style])
+            if self.active_style == style:
+                self.style_depth += 1
+        elif self.active_style == style:
+            self.style_depth -= 1
+            if self.style_depth == 0:
+                self.active_style = None
+                self.o(self.CLOSE[style])
+
+    def handle_link(self, attrs, start):
+        if start:
+            self.links.append({"href": (attrs.get("href") or "").strip(), "text": ""})
+        elif self.links:
+            link = self.links.pop()
+            href, text = link["href"], link["text"].strip()
+            if href.lower().startswith(("http://", "https://")) and href != text:
+                url = href.translate(self.PROTECT)
+                self.o(f" ({url})" if text else url)
+
+    def convert(self, html):
+        """Return the message as (styled text, plain text without any markup)."""
+        text = self.handle(html)
+        for style, begin in self.OPEN.items():
+            end = self.CLOSE[style]
+            text = re.sub(f"{begin}(\\s*){end}", r"\1", text)
+            text = re.sub(f"{end}(\\s*){begin}", r"\1", text)
+        text = re.sub(r"[ \t]+$", "", text, flags=re.MULTILINE)
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
+
+        plain = re.sub("[\ue100-\ue113]", "", text).translate(self.UNPROTECT)
+
+        # A marker directly after another asterisk or a backslash would be misread by the parser,
+        # separate them with a zero width space.
+        star, backslash = self.PROTECT[ord("*")], self.PROTECT[ord("\\")]
+        text = re.sub(f"([{star}\ue110\ue111])(?=[\ue100\ue101\ue110\ue111])", "\\1\u200b", text)
+        text = re.sub(f"({backslash})(?=[\ue100-\ue113])", "\\1\u200b", text)
+        for markers in (self.OPEN, self.CLOSE):
+            for style, char in markers.items():
+                text = text.replace(char, style)
+        for char in "*~`|":
+            text = text.replace(self.PROTECT[ord(char)], "\\" + char)
+        return text.translate(self.UNPROTECT), plain
+
+
+def escape_styled(text: str) -> str:
+    return re.sub(r"([*~`|])", r"\\\1", text)
+
+
+def is_html(content_type: str, body: str) -> bool:
+    # some senders put a HTML document into a text/plain mail
+    return content_type == "text/html" or "<!doctype html" in body.lower()
+
+
 class EmailHandler:
     def __init__(self, config: Dict[str, str]):
         self.receiver_regex = re.compile(r"(\+?\d+)@signal.localdomain")
@@ -123,23 +246,22 @@ class EmailHandler:
 
     async def send_signal(self, envelope: Envelope, signal_receivers: list[str]) -> bool:
         mail = message_from_bytes(envelope.content, policy=default)
-        body = mail.get_body(('html', 'plain'))
-        if body:
-            body = body.get_content()
+        part = mail.get_body(('html', 'plain'))
+        body = part.get_content() if part else ""
         print("body", body)
-        
+
         payload = {}
-        
-        msg = str(header_decode(mail.get('Subject'))) + "\r\n"
 
-        if all(x in body for x in ["<!DOCTYPE html "]):
-            html = "<!DOCTYPE html " + body.split('<!DOCTYPE html ', 1)[-1]
-            msg += html2text.html2text(html)
+        subject = header_decode(mail.get('Subject') or "")
+
+        if part and is_html(part.get_content_type(), body):
+            styled, plain = SignalHTML2Text().convert(body)
+            msg = escape_styled(subject) + "\r\n" + styled
+            payload["text_mode"] = "styled"
         else:
-            # assume it is a plain text email
-            msg += body
-
-        msg = str(msg)
+            plain = body
+            msg = subject + "\r\n" + body
+            payload["text_mode"] = "normal"
 
         payload["message"] = msg
         payload["number"] = self.config["sender_number"].replace("\\", "")
@@ -154,7 +276,9 @@ class EmailHandler:
         print("payload:", payload)
 
         if ignored := os.getenv("SIGNAL_REDIRECT_CONTENT_FILTER"):
-            if any(x in msg for x in ignored.split(',') if len(x) > 2):
+            # match on the text without markup and line breaks
+            filter_text = " ".join(f"{subject} {plain}".split())
+            if any(x in filter_text for x in ignored.split(',') if len(x) > 2):
                 print("Message contains filtered content, do not redirect message to signal")
                 return True
 
