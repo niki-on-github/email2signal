@@ -19,6 +19,11 @@ from email.policy import default
 from socket import gaierror
 from aiosmtpd.smtp import Envelope
 
+from email2signal.filters import ConfigError, Filters
+
+DEFAULT_CONFIG_FILE = "/config/config.yaml"
+
+
 def send_mail(host: str, port: int, user: str, password: str, e: Envelope) -> str:
     if host is None or host == "":
         print("send email is disabled because host is not configured")
@@ -177,8 +182,33 @@ def is_html(content_type: str, body: str) -> bool:
     return content_type == "text/html" or "<!doctype html" in body.lower()
 
 
+def get_sender(mail, envelope: Envelope) -> str:
+    """Return the address of the From header, a relay may have changed the one of the envelope."""
+    for address in getattr(mail.get("From"), "addresses", ()):
+        if address.username and address.domain:
+            return address.addr_spec
+    return envelope.mail_from or ""
+
+
+def load_filters() -> Filters:
+    if os.getenv("SIGNAL_REDIRECT_CONTENT_FILTER"):
+        print("WARNING: SIGNAL_REDIRECT_CONTENT_FILTER is no longer supported and ignored, use the config file")
+
+    path = os.getenv("CONFIG_FILE")
+    if not path:
+        path = DEFAULT_CONFIG_FILE
+        if not os.path.exists(path):
+            print(f"No config file {path}, all messages are sent to signal")
+            return Filters([])
+
+    filters = Filters.load(path)
+    print(f"Loaded {len(filters.rules)} filters from {path}")
+    return filters
+
+
 class EmailHandler:
-    def __init__(self, config: Dict[str, str]):
+    def __init__(self, config: Dict[str, str], filters: Filters):
+        self.filters = filters
         self.receiver_regex = re.compile(r"(\+?\d+)@signal.localdomain")
         self.subject_regex = re.compile(r"Subject: (.*)\n")
         self.image_regex = re.compile(
@@ -250,21 +280,25 @@ class EmailHandler:
         body = part.get_content() if part else ""
         print("body", body)
 
-        payload = {}
-
         subject = header_decode(mail.get('Subject') or "")
+        html = part is not None and is_html(part.get_content_type(), body)
+        styled, plain = SignalHTML2Text().convert(body) if html else (body, body)
+
+        sender = get_sender(mail, envelope)
+        if rule := self.filters.match(sender, subject, plain):
+            print(f"Message from {sender} matches the filter '{rule.name}', do not send it to signal")
+            return True
+
+        payload = {}
 
         if short := str(mail.get("X-Signal-Message") or "").strip():
             # the sender provides its own (styled) text for Signal, the mail body has the details
-            plain = short
             msg = short
             payload["text_mode"] = "styled"
-        elif part and is_html(part.get_content_type(), body):
-            styled, plain = SignalHTML2Text().convert(body)
+        elif html:
             msg = escape_styled(subject) + "\r\n" + styled
             payload["text_mode"] = "styled"
         else:
-            plain = body
             msg = subject + "\r\n" + body
             payload["text_mode"] = "normal"
 
@@ -279,13 +313,6 @@ class EmailHandler:
         print("url:", url)
         print("header:", headers)
         print("payload:", payload)
-
-        if ignored := os.getenv("SIGNAL_REDIRECT_CONTENT_FILTER"):
-            # match on the text without markup and line breaks
-            filter_text = " ".join(f"{subject} {plain}".split())
-            if any(x in filter_text for x in ignored.split(',') if len(x) > 2):
-                print("Message contains filtered content, do not redirect message to signal")
-                return True
 
         response = requests.request("POST", url, headers=headers, data=json.dumps(payload))
 
@@ -311,8 +338,13 @@ async def amain(loop: asyncio.AbstractEventLoop):
     except KeyError:
         sys.exit("Please set the required environment variables.")
 
+    try:
+        filters = load_filters()
+    except ConfigError as e:
+        sys.exit(f"Invalid config file: {e}")
+
     print("Starting email2signal server")
-    email_handler = EmailHandler(config)
+    email_handler = EmailHandler(config, filters)
     controller = Controller(email_handler, hostname="")
     controller.start()
 

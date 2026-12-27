@@ -20,7 +20,7 @@
             pyproject = true;
             src = self;
             build-system = [ pkgs.python3Packages.poetry-core ];
-            dependencies = with pkgs.python3Packages; [ aiosmtpd html2text requests ];
+            dependencies = with pkgs.python3Packages; [ aiosmtpd html2text pyyaml requests ];
             # nixpkgs may lag behind the versions in pyproject.toml
             pythonRelaxDeps = true;
             nativeCheckInputs = [ pkgs.python3Packages.unittestCheckHook ];
