@@ -8,9 +8,9 @@ readme = "README.md"
 
 [tool.poetry.dependencies]
 python = "^3.11"
-html2text = "^2024.2.26"
-requests = "^2.31.0"
-aiosmtpd = "^1.4.5"
+html2text = "^2025.4.15"
+requests = "^2.34.2"
+aiosmtpd = "^1.4.6"
 
 
 [build-system]

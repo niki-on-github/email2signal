@@ -1,25 +1,31 @@
 {
-  description = "Application packaged using poetry2nix";
+  description = "Application packaged using nixpkgs";
 
   inputs = {
     flake-utils.url = "github:numtide/flake-utils";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    poetry2nix = {
-      url = "github:nix-community/poetry2nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
   };
 
-  outputs = { self, nixpkgs, flake-utils, poetry2nix }:
+  outputs = { self, nixpkgs, flake-utils }:
     flake-utils.lib.eachDefaultSystem (system:
       let
-        # see https://github.com/nix-community/poetry2nix/tree/master#api for more functions and examples.
         pkgs = nixpkgs.legacyPackages.${system};
-        inherit (poetry2nix.lib.mkPoetry2Nix { inherit pkgs; }) mkPoetryApplication;
+        pyproject = (builtins.fromTOML (builtins.readFile ./pyproject.toml)).tool.poetry;
       in
       {
         packages = {
-          myapp = mkPoetryApplication { projectDir = self; preferWheels = true; };
+          myapp = pkgs.python3Packages.buildPythonApplication {
+            pname = pyproject.name;
+            version = pyproject.version;
+            pyproject = true;
+            src = self;
+            build-system = [ pkgs.python3Packages.poetry-core ];
+            dependencies = with pkgs.python3Packages; [ aiosmtpd html2text requests ];
+            # nixpkgs may lag behind the versions in pyproject.toml
+            pythonRelaxDeps = true;
+            nativeCheckInputs = [ pkgs.python3Packages.unittestCheckHook ];
+            unittestFlags = [ "-s" "tests" ];
+          };
           default = self.packages.${system}.myapp;
         };
 
