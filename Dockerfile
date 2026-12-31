@@ -1,7 +1,7 @@
 FROM python:3.15-alpine
 
 # renovate: datasource=pypi depName=poetry
-ARG POETRY_VERSION=2.5.3
+ARG POETRY_VERSION=2.5.4
 RUN pip install poetry==${POETRY_VERSION}
 
 WORKDIR /app
