@@ -291,7 +291,7 @@ class EmailHandler:
 
         payload = {}
 
-        if short := str(mail.get("X-Signal-Message") or "").strip():
+        if short := str(mail.get("X-Short-Message") or "").strip():
             # the sender provides its own (styled) text for Signal, the mail body has the details
             msg = short
             payload["text_mode"] = "styled"

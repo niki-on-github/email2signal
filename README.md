@@ -9,7 +9,7 @@ For an example usage see my [nixos-k3s](https://github.com/niki-on-github/nixos-
 
 ## Custom Signal text
 
-If an email has the header `X-Signal-Message`, its value is sent to Signal instead of the subject and body. It may use the
+If an email has the header `X-Short-Message`, its value is sent to Signal instead of the subject and body. It may use the
 [text styles](https://github.com/bbernhard/signal-cli-rest-api) of signal-cli-rest-api (e.g. `**bold**`). This allows a short
 notification while the email keeps all details, e.g. with a templated header in the Alertmanager `email_configs`.
 

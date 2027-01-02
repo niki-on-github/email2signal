@@ -115,8 +115,8 @@ class AppTest(unittest.TestCase):
             "Tést\r\n**Alert**\n\na_b **bold** *it* 2\\*3 link (https://example.com/x_y)\n\n  • one\n  • two\n\nk v",
         )
 
-    def test_signal_header(self):
-        payload = self.send(headers={"X-Signal-Message": "**short** text"})
+    def test_short_message_header(self):
+        payload = self.send(headers={"X-Short-Message": "**short** text"})
         self.assertEqual(payload["message"], "**short** text")
         self.assertEqual(payload["text_mode"], "styled")
 
@@ -128,7 +128,7 @@ class AppTest(unittest.TestCase):
     def test_filter_html_body(self):
         html = "<p>Generated\n by <b>a bot</b></p>"
         self.assertIsNone(self.send(html=html))
-        self.assertIsNone(self.send(html=html, headers={"X-Signal-Message": "short"}))
+        self.assertIsNone(self.send(html=html, headers={"X-Short-Message": "short"}))
 
 
 class StartupTest(unittest.TestCase):
